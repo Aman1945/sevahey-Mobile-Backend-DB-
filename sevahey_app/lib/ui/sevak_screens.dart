@@ -348,12 +348,9 @@ class _VisitScreenState extends ConsumerState<VisitScreen>
   Future<void> _pick(ImageSource source) async {
     await _drafts.markPhotoPick(_r.id);
     try {
-      final x = await ImagePicker().pickImage(
-        source: source,
-        // Smaller files upload faster on weak signal and use less memory.
-        maxWidth: 1600,
-        imageQuality: 70,
-      );
+      // Picked at full size and format; PhotoVault.keep scales anything
+      // above 1080 down and leaves smaller photos untouched.
+      final x = await ImagePicker().pickImage(source: source);
       if (x == null) return;
       // Copy out of the cache folder at once so the photo survives the app
       // sitting in the background or being closed.

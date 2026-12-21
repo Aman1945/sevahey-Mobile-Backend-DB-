@@ -11,6 +11,7 @@ export async function connect(uri, dbName) {
   const requests = db.collection('requests');
   const updates = db.collection('updates');
   const shifts = db.collection('shifts');
+  const users = db.collection('users');
   const photos = new GridFSBucket(db, { bucketName: 'photos' });
 
   // Unique idempotency keys are what make retries safe: a second insert with
@@ -19,14 +20,15 @@ export async function connect(uri, dbName) {
     { idempotencyKey: 1 },
     { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } },
   );
-  await requests.createIndex({ familyName: 1, createdAt: -1 });
+  await requests.createIndex({ familyId: 1, date: -1 });
   // The Sevak list query is { $or: [{ status: 'requested' }, { sevakName }] };
   // each branch gets its own index so neither needs a collection scan.
   await requests.createIndex({ status: 1, date: 1 });
-  await requests.createIndex({ sevakName: 1, date: 1 });
+  await requests.createIndex({ sevakId: 1, date: 1 });
   await updates.createIndex({ idempotencyKey: 1 }, { unique: true });
   await updates.createIndex({ requestId: 1, createdAt: 1 });
-  await shifts.createIndex({ sevakName: 1, date: 1, slot: 1 }, { unique: true });
+  await shifts.createIndex({ sevakId: 1, date: 1, slot: 1 }, { unique: true });
+  await users.createIndex({ loginId: 1 }, { unique: true });
 
-  return { client, db, requests, updates, shifts, photos };
+  return { client, db, requests, updates, shifts, photos, users };
 }
