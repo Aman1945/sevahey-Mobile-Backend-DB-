@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../api/seva_api.dart';
 import '../models.dart';
-import '../services.dart';
-import '../storage/request_cache.dart';
+import '../state/providers.dart';
 import 'common.dart';
 import 'role_screen.dart';
 
@@ -20,28 +20,22 @@ class FamilyHome extends StatefulWidget {
 
 class _FamilyHomeState extends State<FamilyHome> {
   int _tab = 0;
-  final _listKey = GlobalKey<FamilySevasTabState>();
   static const _titles = ['My sevas', 'Book a seva', 'Account'];
 
   @override
   Widget build(BuildContext context) {
-    final s = AppScope.of(context);
     return Scaffold(
       extendBody: true,
       appBar: AppBar(title: Text(_titles[_tab])),
       body: Column(
         children: [
-          ConnectionBanner(queue: s.queue),
+          const ConnectionBanner(),
           Expanded(
             child: IndexedStack(
               index: _tab,
               children: [
-                FamilySevasTab(
-                    key: _listKey, onBook: () => setState(() => _tab = 1)),
-                BookSevaTab(onBooked: () {
-                  setState(() => _tab = 0);
-                  _listKey.currentState?.refresh();
-                }),
+                FamilySevasTab(onBook: () => setState(() => _tab = 1)),
+                BookSevaTab(onBooked: () => setState(() => _tab = 0)),
                 const AccountTab(),
               ],
             ),
@@ -63,87 +57,39 @@ class _FamilyHomeState extends State<FamilyHome> {
 
 // ---------------------------------------------------------------- list
 
-class FamilySevasTab extends StatefulWidget {
+class FamilySevasTab extends ConsumerWidget {
   final VoidCallback onBook;
   const FamilySevasTab({super.key, required this.onBook});
 
   @override
-  State<FamilySevasTab> createState() => FamilySevasTabState();
-}
+  Widget build(BuildContext context, WidgetRef ref) {
+    final snap = ref.watch(familyRequestsProvider);
+    final data = snap.hasValue ? snap.requireValue : null;
+    final notice = data?.notice ?? (snap.hasError ? friendlyError(snap.error) : null);
 
-class FamilySevasTabState extends State<FamilySevasTab> {
-  List<SevaRequest>? _items;
-  String? _notice;
-  late RequestCache _cache;
-  late Services _s;
-  bool _started = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_started) return;
-    _started = true;
-    _s = AppScope.of(context);
-    _cache = RequestCache(_s.store, 'cache_family_${_s.profile.value!.name}');
-    _cache.read().then((c) {
-      if (c != null && mounted && _items == null) {
-        setState(() => _items = c.items);
-      }
-    });
-    refresh();
-  }
-
-  Future<void> refresh() async {
-    try {
-      final items =
-          await _s.api.listRequests(familyName: _s.profile.value!.name);
-      await _cache.save(items);
-      if (mounted) setState(() {
-        _items = items;
-        _notice = null;
-      });
-    } on NetworkException catch (e) {
-      final c = await _cache.read();
-      if (mounted) setState(() {
-        _items ??= c?.items ?? [];
-        _notice = c == null
-            ? '${e.message} Pull down to try again.'
-            : '${e.message} Showing what was saved at ${formatTime(c.at)}.';
-      });
-    } on ApiException catch (e) {
-      if (mounted) setState(() {
-        _items ??= [];
-        _notice = e.message;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final items = _items;
     return RefreshIndicator(
-      onRefresh: refresh,
+      onRefresh: () => ref.refresh(familyRequestsProvider.future),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, kNavClearance),
         children: [
-          if (_notice != null) ResponsiveBody(child: _NoticeCard(_notice!)),
-          if (items == null)
+          if (notice != null) ResponsiveBody(child: NoticeCard(notice)),
+          if (data == null && !snap.hasError)
             const Padding(
               padding: EdgeInsets.only(top: 80),
               child: Center(child: CircularProgressIndicator()),
             )
-          else if (items.isEmpty)
+          else if (data == null || data.items.isEmpty)
             EmptyState(
               icon: Icons.temple_hindu_outlined,
               title: 'No sevas yet',
               message: 'Request a seva and a local Sevak will offer the '
                   'prayer on your behalf.',
               action: FilledButton(
-                  onPressed: widget.onBook, child: const Text('Book a seva')),
+                  onPressed: onBook, child: const Text('Book a seva')),
             )
           else
-            for (final r in items)
+            for (final r in data.items)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: ResponsiveBody(child: _RequestCard(r)),
@@ -154,9 +100,9 @@ class FamilySevasTabState extends State<FamilySevasTab> {
   }
 }
 
-class _NoticeCard extends StatelessWidget {
+class NoticeCard extends StatelessWidget {
   final String text;
-  const _NoticeCard(this.text);
+  const NoticeCard(this.text, {super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -228,28 +174,26 @@ class _RequestCard extends StatelessWidget {
 
 // ---------------------------------------------------------------- detail
 
-class FamilyRequestScreen extends StatefulWidget {
+class FamilyRequestScreen extends ConsumerStatefulWidget {
   final SevaRequest request;
   const FamilyRequestScreen({super.key, required this.request});
 
   @override
-  State<FamilyRequestScreen> createState() => _FamilyRequestScreenState();
+  ConsumerState<FamilyRequestScreen> createState() =>
+      _FamilyRequestScreenState();
 }
 
-class _FamilyRequestScreenState extends State<FamilyRequestScreen> {
-  List<ServerUpdate>? _updates;
-  String? _error;
+class _FamilyRequestScreenState extends ConsumerState<FamilyRequestScreen> {
   Timer? _poll;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
     // New updates show up on their own while this screen is open. Skipped
     // while the app is in the background to save battery and data.
     _poll = Timer.periodic(const Duration(seconds: 20), (_) {
       if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-        _load();
+        ref.invalidate(familyUpdatesProvider(widget.request.id));
       }
     });
   }
@@ -260,33 +204,18 @@ class _FamilyRequestScreenState extends State<FamilyRequestScreen> {
     super.dispose();
   }
 
-  Future<void> _load() async {
-    if (!mounted) return;
-    try {
-      final u = await AppScope.of(context)
-          .api
-          .listUpdates(widget.request.id, asFamily: true);
-      if (mounted) setState(() {
-        _updates = u;
-        _error = null;
-      });
-    } on NetworkException catch (e) {
-      if (mounted) setState(() => _error = '${e.message} Pull down to try again.');
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final r = widget.request;
     final t = Theme.of(context);
-    final api = AppScope.of(context).api;
-    final updates = _updates;
+    final api = ref.watch(apiProvider);
+    final snap = ref.watch(familyUpdatesProvider(r.id));
+    final updates = snap.hasValue ? snap.requireValue : null;
+
     return Scaffold(
       appBar: AppBar(title: Text(r.sevaType)),
       body: RefreshIndicator(
-        onRefresh: _load,
+        onRefresh: () => ref.refresh(familyUpdatesProvider(r.id).future),
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
@@ -314,8 +243,8 @@ class _FamilyRequestScreenState extends State<FamilyRequestScreen> {
                     ),
                   ),
                   const SectionLabel('Updates from your Sevak'),
-                  if (_error != null) _NoticeCard(_error!),
-                  if (updates == null && _error == null)
+                  if (snap.hasError) NoticeCard(friendlyError(snap.error)),
+                  if (updates == null && !snap.hasError)
                     const Padding(
                       padding: EdgeInsets.all(32),
                       child: Center(child: CircularProgressIndicator()),
@@ -331,57 +260,70 @@ class _FamilyRequestScreenState extends State<FamilyRequestScreen> {
                     for (final u in updates)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 10),
-                        child: Card(
-                          clipBehavior: Clip.antiAlias,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (u.photoPath != null)
-                                AspectRatio(
-                                  aspectRatio: 4 / 3,
-                                  child: Image.network(
-                                    api.photoUrl(u.photoPath!),
-                                    fit: BoxFit.cover,
-                                    // Decode at screen size, not camera size:
-                                    // much less memory on low-end phones.
-                                    cacheWidth: 1080,
-                                    loadingBuilder: (c, child, p) => p == null
-                                        ? child
-                                        : const Center(
-                                            child: CircularProgressIndicator()),
-                                    errorBuilder: (c, e, s) => Container(
-                                      color: t.colorScheme.surfaceContainerHighest,
-                                      alignment: Alignment.center,
-                                      padding: const EdgeInsets.all(16),
-                                      child: const Text(
-                                        "Photo couldn't load. Pull down to try again.",
-                                        textAlign: TextAlign.center,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              Padding(
-                                padding: const EdgeInsets.all(14),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    if (u.text.isNotEmpty) Text(u.text),
-                                    const SizedBox(height: 6),
-                                    Text(formatDateTime(u.createdAt.toLocal()),
-                                        style: t.textTheme.bodySmall?.copyWith(
-                                            color: t.colorScheme.onSurfaceVariant)),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                        child: _UpdateCard(u: u, photoUrl: u.photoPath == null
+                            ? null
+                            : api.photoUrl(u.photoPath!)),
                       ),
                 ],
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _UpdateCard extends StatelessWidget {
+  final ServerUpdate u;
+  final String? photoUrl;
+  const _UpdateCard({required this.u, required this.photoUrl});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (photoUrl != null)
+            AspectRatio(
+              aspectRatio: 4 / 3,
+              child: Image.network(
+                photoUrl!,
+                fit: BoxFit.cover,
+                // Decode at screen size, not camera size: much less memory
+                // on low-end phones.
+                cacheWidth: 1080,
+                loadingBuilder: (c, child, p) => p == null
+                    ? child
+                    : const Center(child: CircularProgressIndicator()),
+                errorBuilder: (c, e, s) => Container(
+                  color: t.colorScheme.surfaceContainerHighest,
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.all(16),
+                  child: const Text(
+                    "Photo couldn't load. Pull down to try again.",
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (u.text.isNotEmpty) Text(u.text),
+                const SizedBox(height: 6),
+                Text(formatDateTime(u.createdAt.toLocal()),
+                    style: t.textTheme.bodySmall
+                        ?.copyWith(color: t.colorScheme.onSurfaceVariant)),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -424,18 +366,18 @@ const sevaTypes = [
   'Other',
 ];
 
-class BookSevaTab extends StatefulWidget {
+class BookSevaTab extends ConsumerStatefulWidget {
   final VoidCallback onBooked;
   const BookSevaTab({super.key, required this.onBooked});
 
   @override
-  State<BookSevaTab> createState() => _BookSevaTabState();
+  ConsumerState<BookSevaTab> createState() => _BookSevaTabState();
 }
 
 /// The booking form is saved to Hive with its idempotency key the moment the
 /// family taps "Request seva". If the app dies before the answer arrives,
 /// tapping again re-sends the same key, so the seva is never booked twice.
-class _BookSevaTabState extends State<BookSevaTab> {
+class _BookSevaTabState extends ConsumerState<BookSevaTab> {
   static const _draftKey = 'booking_draft_v1';
 
   final _place = TextEditingController();
@@ -446,18 +388,15 @@ class _BookSevaTabState extends State<BookSevaTab> {
   bool _sending = false;
   String? _error;
   bool _restored = false;
-  bool _started = false;
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_started) return;
-    _started = true;
+  void initState() {
+    super.initState();
     _restore();
   }
 
   Future<void> _restore() async {
-    final raw = await AppScope.of(context).store.read(_draftKey);
+    final raw = await ref.read(storeProvider).read(_draftKey);
     if (raw == null || !mounted) return;
     final j = jsonDecode(raw) as Map<String, dynamic>;
     setState(() {
@@ -478,7 +417,9 @@ class _BookSevaTabState extends State<BookSevaTab> {
   }
 
   Future<void> _submit() async {
-    final s = AppScope.of(context);
+    final store = ref.read(storeProvider);
+    final api = ref.read(apiProvider);
+    final name = ref.read(profileProvider)!.name;
     if (_place.text.trim().isEmpty) {
       setState(() => _error = 'Please tell us the temple or place.');
       return;
@@ -487,7 +428,7 @@ class _BookSevaTabState extends State<BookSevaTab> {
       _sending = true;
       _error = null;
     });
-    await s.store.write(
+    await store.write(
         _draftKey,
         jsonEncode({
           'key': _key,
@@ -497,15 +438,16 @@ class _BookSevaTabState extends State<BookSevaTab> {
           'date': _date.toIso8601String(),
         }));
     try {
-      await s.api.createRequest(
+      await api.createRequest(
         idempotencyKey: _key,
-        familyName: s.profile.value!.name,
+        familyName: name,
         sevaType: _type,
         place: _place.text.trim(),
         date: _date,
         notes: _notes.text.trim(),
       );
-      await s.store.delete(_draftKey);
+      await store.delete(_draftKey);
+      ref.invalidate(familyRequestsProvider);
       if (!mounted) return;
       setState(() {
         _sending = false;
@@ -517,13 +459,15 @@ class _BookSevaTabState extends State<BookSevaTab> {
       showMessage(context, 'Seva requested. We will tell you when a Sevak accepts.');
       widget.onBooked();
     } on NetworkException catch (e) {
-      if (mounted) setState(() {
+      if (!mounted) return;
+      setState(() {
         _sending = false;
         _error = '${e.message} Your details are saved. Tap "Request seva" '
             'again; it will not be booked twice.';
       });
     } on ApiException catch (e) {
-      if (mounted) setState(() {
+      if (!mounted) return;
+      setState(() {
         _sending = false;
         _error = e.message;
       });
@@ -553,7 +497,7 @@ class _BookSevaTabState extends State<BookSevaTab> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (_restored)
-                const _NoticeCard('You started sending this request earlier. '
+                const NoticeCard('You started sending this request earlier. '
                     'Tap "Request seva" to finish. It will not be booked twice.'),
               Text('Seva', style: t.textTheme.titleSmall),
               const SizedBox(height: 8),

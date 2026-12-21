@@ -3,25 +3,27 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../api/seva_api.dart';
 import '../models.dart';
-import '../services.dart';
+import '../state/providers.dart';
 import '../storage/drafts.dart';
-import '../storage/request_cache.dart';
+import '../storage/photo_vault.dart';
 import '../sync/upload_queue.dart';
 import 'common.dart';
+import 'family_screens.dart' show NoticeCard;
 import 'role_screen.dart';
 
-class SevakHome extends StatefulWidget {
+class SevakHome extends ConsumerStatefulWidget {
   const SevakHome({super.key});
 
   @override
-  State<SevakHome> createState() => _SevakHomeState();
+  ConsumerState<SevakHome> createState() => _SevakHomeState();
 }
 
-class _SevakHomeState extends State<SevakHome> {
+class _SevakHomeState extends ConsumerState<SevakHome> {
   int _tab = 0;
   static const _titles = ['Visits', 'My shifts', 'Outbox', 'Account'];
 
@@ -35,17 +37,18 @@ class _SevakHomeState extends State<SevakHome> {
   /// open. The photo is then handed back on the next launch. Put it back into
   /// the draft it was taken for, so the Sevak doesn't lose it.
   Future<void> _recoverLostPhoto() async {
-    final s = AppScope.of(context);
     if (!Platform.isAndroid) return;
+    final drafts = ref.read(draftsProvider);
+    final vault = ref.read(vaultProvider);
     try {
       final lost = await ImagePicker().retrieveLostData();
-      final requestId = await s.drafts.pendingPhotoPick();
+      final requestId = await drafts.pendingPhotoPick();
       if (lost.isEmpty || lost.file == null || requestId == null) return;
-      final kept = await s.vault.keep(lost.file!.path);
-      final d = await s.drafts.get(requestId);
-      await s.vault.discard(d.photoPath);
-      await s.drafts.put(requestId, Draft(text: d.text, photoPath: kept));
-      await s.drafts.clearPhotoPick();
+      final kept = await vault.keep(lost.file!.path);
+      final d = await drafts.get(requestId);
+      await vault.discard(d.photoPath);
+      await drafts.put(requestId, Draft(text: d.text, photoPath: kept));
+      await drafts.clearPhotoPick();
       if (mounted) {
         showMessage(context,
             'Your last photo was recovered and saved to the visit draft.');
@@ -55,14 +58,13 @@ class _SevakHomeState extends State<SevakHome> {
 
   @override
   Widget build(BuildContext context) {
-    final s = AppScope.of(context);
+    final pending = ref.watch(outboxProvider.select((b) => b.pending));
     return Scaffold(
       extendBody: true,
       appBar: AppBar(title: Text(_titles[_tab])),
       body: Column(
         children: [
-          ConnectionBanner(
-              queue: s.queue, onOpenOutbox: () => setState(() => _tab = 2)),
+          ConnectionBanner(onOpenOutbox: () => setState(() => _tab = 2)),
           Expanded(
             child: IndexedStack(
               index: _tab,
@@ -76,20 +78,17 @@ class _SevakHomeState extends State<SevakHome> {
           ),
         ],
       ),
-      bottomNavigationBar: ListenableBuilder(
-        listenable: s.queue,
-        builder: (context, _) => FloatingNavBar(
-          index: _tab,
-          onTap: (i) => setState(() => _tab = i),
-          items: [
-            const NavItem(Icons.map_outlined, Icons.map, 'Visits'),
-            const NavItem(
-                Icons.calendar_month_outlined, Icons.calendar_month, 'Shifts'),
-            NavItem(Icons.outbox_outlined, Icons.outbox, 'Outbox',
-                badge: s.queue.pendingCount),
-            const NavItem(Icons.person_outline, Icons.person, 'Account'),
-          ],
-        ),
+      bottomNavigationBar: FloatingNavBar(
+        index: _tab,
+        onTap: (i) => setState(() => _tab = i),
+        items: [
+          const NavItem(Icons.map_outlined, Icons.map, 'Visits'),
+          const NavItem(
+              Icons.calendar_month_outlined, Icons.calendar_month, 'Shifts'),
+          NavItem(Icons.outbox_outlined, Icons.outbox, 'Outbox',
+              badge: pending),
+          const NavItem(Icons.person_outline, Icons.person, 'Account'),
+        ],
       ),
     );
   }
@@ -97,63 +96,24 @@ class _SevakHomeState extends State<SevakHome> {
 
 // ---------------------------------------------------------------- visits
 
-class VisitsTab extends StatefulWidget {
+class VisitsTab extends ConsumerStatefulWidget {
   const VisitsTab({super.key});
 
   @override
-  State<VisitsTab> createState() => _VisitsTabState();
+  ConsumerState<VisitsTab> createState() => _VisitsTabState();
 }
 
-class _VisitsTabState extends State<VisitsTab> {
-  List<SevaRequest>? _items;
-  String? _notice;
+class _VisitsTabState extends ConsumerState<VisitsTab> {
   final Set<String> _accepting = {};
-  late Services _s;
-  late RequestCache _cache;
-  bool _started = false;
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_started) return;
-    _started = true;
-    _s = AppScope.of(context);
-    _cache = RequestCache(_s.store, 'cache_sevak_${_s.profile.value!.name}');
-    _cache.read().then((c) {
-      if (c != null && mounted && _items == null) setState(() => _items = c.items);
-    });
-    _refresh();
-  }
-
-  Future<void> _refresh() async {
-    try {
-      final items = await _s.api.listRequests(sevakName: _s.profile.value!.name);
-      await _cache.save(items);
-      if (mounted) setState(() {
-        _items = items;
-        _notice = null;
-      });
-    } on NetworkException catch (e) {
-      final c = await _cache.read();
-      if (mounted) setState(() {
-        _items ??= c?.items ?? [];
-        _notice = c == null
-            ? '${e.message} Pull down to try again.'
-            : '${e.message} Showing the list from ${formatTime(c.at)}. '
-                'You can still write updates; they will send later.';
-      });
-    } on ApiException catch (e) {
-      if (mounted) setState(() {
-        _items ??= [];
-        _notice = e.message;
-      });
-    }
-  }
+  Future<void> _refresh() => ref.refresh(sevakRequestsProvider.future);
 
   Future<void> _accept(SevaRequest r) async {
     setState(() => _accepting.add(r.id));
     try {
-      await _s.api.acceptRequest(r.id, _s.profile.value!.name);
+      await ref
+          .read(apiProvider)
+          .acceptRequest(r.id, ref.read(profileProvider)!.name);
       if (mounted) showMessage(context, 'Visit accepted. The family has been told.');
       await _refresh();
     } on NetworkException catch (e) {
@@ -168,8 +128,12 @@ class _VisitsTabState extends State<VisitsTab> {
 
   @override
   Widget build(BuildContext context) {
-    final me = _s.profile.value!.name;
-    final items = _items;
+    final me = ref.watch(profileProvider)?.name;
+    final snap = ref.watch(sevakRequestsProvider);
+    final data = snap.hasValue ? snap.requireValue : null;
+    final notice =
+        data?.notice ?? (snap.hasError ? friendlyError(snap.error) : null);
+    final items = data?.items ?? (snap.hasError ? const <SevaRequest>[] : null);
     final mine = items
             ?.where((r) => r.sevakName == me && r.status == SevaStatus.assigned)
             .toList() ??
@@ -191,13 +155,10 @@ class _VisitsTabState extends State<VisitsTab> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (_notice != null)
+                if (notice != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
-                    child: Text(_notice!,
-                        style: TextStyle(
-                            fontSize: 13,
-                            color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                    child: NoticeCard(notice),
                   ),
                 if (items == null)
                   const Padding(
@@ -249,16 +210,18 @@ class _VisitsTabState extends State<VisitsTab> {
   }
 }
 
-class _VisitCard extends StatelessWidget {
+class _VisitCard extends ConsumerWidget {
   final SevaRequest r;
   final VoidCallback? onTap;
   final Widget? action;
   const _VisitCard({required this.r, this.onTap, this.action});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final t = Theme.of(context);
-    final queue = AppScope.of(context).queue;
+    // Rebuilds only when this visit's unsent count changes.
+    final pending =
+        ref.watch(outboxProvider.select((b) => b.pendingFor(r.id)));
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Card(
@@ -281,24 +244,15 @@ class _VisitCard extends StatelessWidget {
                           style: t.textTheme.bodyMedium
                               ?.copyWith(color: t.colorScheme.onSurfaceVariant)),
                       Text('For ${r.familyName}', style: t.textTheme.bodyMedium),
-                      ListenableBuilder(
-                        listenable: queue,
-                        builder: (context, _) {
-                          final pending = queue
-                              .itemsFor(r.id)
-                              .where((i) => !i.isFinished)
-                              .length;
-                          if (pending == 0) return const SizedBox.shrink();
-                          return Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: StatusPill(
-                              label: '$pending update(s) not sent yet',
-                              color: Colors.orange.shade800,
-                              icon: Icons.schedule,
-                            ),
-                          );
-                        },
-                      ),
+                      if (pending > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: StatusPill(
+                            label: '$pending update(s) not sent yet',
+                            color: Colors.orange.shade800,
+                            icon: Icons.schedule,
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -316,36 +270,33 @@ class _VisitCard extends StatelessWidget {
 
 // ---------------------------------------------------------------- one visit
 
-class VisitScreen extends StatefulWidget {
+class VisitScreen extends ConsumerStatefulWidget {
   final SevaRequest request;
   const VisitScreen({super.key, required this.request});
 
   @override
-  State<VisitScreen> createState() => _VisitScreenState();
+  ConsumerState<VisitScreen> createState() => _VisitScreenState();
 }
 
-class _VisitScreenState extends State<VisitScreen> with WidgetsBindingObserver {
+class _VisitScreenState extends ConsumerState<VisitScreen>
+    with WidgetsBindingObserver {
   final _text = TextEditingController();
   String? _photoPath;
   bool _busy = false;
   late SevaRequest _r = widget.request;
-  late Services _s;
-  bool _started = false;
   Timer? _debounce;
+
+  // Read once: `ref` can't be used in dispose(), where the draft is flushed.
+  late final DraftStore _drafts = ref.read(draftsProvider);
+  late final PhotoVault _vault = ref.read(vaultProvider);
+  late final UploadQueue _queue = ref.read(uploadQueueProvider);
+  late final SevaApi _api = ref.read(apiProvider);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_started) return;
-    _started = true;
-    _s = AppScope.of(context);
-    _s.drafts.get(_r.id).then((d) {
+    _drafts.get(_r.id).then((d) {
       if (!mounted) return;
       setState(() {
         _text.text = d.text;
@@ -390,12 +341,12 @@ class _VisitScreenState extends State<VisitScreen> with WidgetsBindingObserver {
 
   Future<void> _saveDraft() {
     _debounce?.cancel();
-    return _s.drafts
+    return _drafts
         .put(_r.id, Draft(text: _text.text, photoPath: _photoPath));
   }
 
   Future<void> _pick(ImageSource source) async {
-    await _s.drafts.markPhotoPick(_r.id);
+    await _drafts.markPhotoPick(_r.id);
     try {
       final x = await ImagePicker().pickImage(
         source: source,
@@ -406,11 +357,11 @@ class _VisitScreenState extends State<VisitScreen> with WidgetsBindingObserver {
       if (x == null) return;
       // Copy out of the cache folder at once so the photo survives the app
       // sitting in the background or being closed.
-      final kept = await _s.vault.keep(x.path);
+      final kept = await _vault.keep(x.path);
       final old = _photoPath;
       setState(() => _photoPath = kept);
       await _saveDraft();
-      await _s.vault.discard(old);
+      await _vault.discard(old);
     } on PlatformException catch (e) {
       if (!mounted) return;
       final denied = e.code.contains('access_denied');
@@ -431,7 +382,7 @@ class _VisitScreenState extends State<VisitScreen> with WidgetsBindingObserver {
             error: true);
       }
     } finally {
-      await _s.drafts.clearPhotoPick();
+      await _drafts.clearPhotoPick();
     }
   }
 
@@ -439,7 +390,7 @@ class _VisitScreenState extends State<VisitScreen> with WidgetsBindingObserver {
     final old = _photoPath;
     setState(() => _photoPath = null);
     await _saveDraft();
-    await _s.vault.discard(old);
+    await _vault.discard(old);
   }
 
   Future<void> _send() async {
@@ -450,17 +401,17 @@ class _VisitScreenState extends State<VisitScreen> with WidgetsBindingObserver {
     }
     setState(() => _busy = true);
     try {
-      await _s.queue.enqueue(requestId: _r.id, text: text, photoPath: _photoPath);
+      await _queue.enqueue(requestId: _r.id, text: text, photoPath: _photoPath);
       _debounce?.cancel();
       _text.removeListener(_onTyping);
       _text.clear();
       _text.addListener(_onTyping);
       setState(() => _photoPath = null); // the outbox owns the photo now
-      await _s.drafts.clear(_r.id);
+      await _drafts.clear(_r.id);
       if (mounted) {
         showMessage(
             context,
-            _s.queue.isOnline
+            _queue.isOnline
                 ? 'Saved on this phone. Sending now.'
                 : 'Saved on this phone. It will send when signal returns.');
       }
@@ -477,7 +428,7 @@ class _VisitScreenState extends State<VisitScreen> with WidgetsBindingObserver {
 
   Future<void> _complete() async {
     final pending =
-        _s.queue.itemsFor(_r.id).where((i) => !i.isFinished).length;
+        _queue.itemsFor(_r.id).where((i) => !i.isFinished).length;
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
@@ -498,7 +449,7 @@ class _VisitScreenState extends State<VisitScreen> with WidgetsBindingObserver {
     );
     if (ok != true) return;
     try {
-      final r = await _s.api.completeRequest(_r.id);
+      final r = await _api.completeRequest(_r.id);
       if (mounted) setState(() => _r = r);
     } on NetworkException catch (e) {
       if (mounted) showMessage(context, '${e.message} Try again.', error: true);
@@ -519,7 +470,7 @@ class _VisitScreenState extends State<VisitScreen> with WidgetsBindingObserver {
       appBar: AppBar(title: Text(_r.sevaType)),
       body: Column(
         children: [
-          ConnectionBanner(queue: _s.queue),
+          const ConnectionBanner(),
           Expanded(
             child: LayoutBuilder(builder: (context, c) {
               // Tablet / landscape: compose on the left, updates on the right.
@@ -693,10 +644,10 @@ class _VisitScreenState extends State<VisitScreen> with WidgetsBindingObserver {
   }
 
   Widget _timeline(BuildContext context) {
-    return ListenableBuilder(
-      listenable: _s.queue,
-      builder: (context, _) {
-        final items = _s.queue.itemsFor(_r.id);
+    // Only this part rebuilds when the outbox changes, not the composer.
+    return Consumer(
+      builder: (context, ref, _) {
+        final items = ref.watch(outboxProvider).forRequest(_r.id);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -706,7 +657,7 @@ class _VisitScreenState extends State<VisitScreen> with WidgetsBindingObserver {
                   style: TextStyle(
                       color: Theme.of(context).colorScheme.onSurfaceVariant))
             else
-              for (final i in items) OutboxTile(item: i, queue: _s.queue),
+              for (final i in items) OutboxTile(item: i, queue: _queue),
           ],
         );
       },
@@ -809,65 +760,62 @@ class OutboxTile extends StatelessWidget {
   }
 }
 
-class OutboxTab extends StatelessWidget {
+
+class OutboxTab extends ConsumerWidget {
   const OutboxTab({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final queue = AppScope.of(context).queue;
-    return ListenableBuilder(
-      listenable: queue,
-      builder: (context, _) {
-        final items = queue.items;
-        final t = Theme.of(context);
-        if (items.isEmpty) {
-          return const SingleChildScrollView(
-            child: EmptyState(
-              icon: Icons.outbox_outlined,
-              title: 'Outbox is empty',
-              message: 'Updates you send from a visit appear here '
-                  'until the family receives them.',
+  Widget build(BuildContext context, WidgetRef ref) {
+    final box = ref.watch(outboxProvider);
+    final queue = ref.read(uploadQueueProvider);
+    final items = box.items;
+    final t = Theme.of(context);
+    if (items.isEmpty) {
+      return const SingleChildScrollView(
+        child: EmptyState(
+          icon: Icons.outbox_outlined,
+          title: 'Outbox is empty',
+          message: 'Updates you send from a visit appear here '
+              'until the family receives them.',
+        ),
+      );
+    }
+    // Builder: only the tiles on screen are built, so a long outbox
+    // stays smooth on low-end phones.
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, kNavClearance),
+      itemCount: items.length + 1,
+      itemBuilder: (context, index) {
+        if (index == 0) {
+          return ResponsiveBody(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      box.pending == 0
+                          ? 'Everything is sent.'
+                          : '${box.pending} not sent yet. '
+                              'They are safe on this phone.',
+                      style: t.textTheme.bodyMedium,
+                    ),
+                  ),
+                  if (box.pending > 0)
+                    TextButton.icon(
+                      onPressed: queue.retryWaitingNow,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Try now'),
+                    ),
+                ],
+              ),
             ),
           );
         }
-        // Builder: only the tiles on screen are built, so a long outbox
-        // stays smooth on low-end phones.
-        return ListView.builder(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, kNavClearance),
-          itemCount: items.length + 1,
-          itemBuilder: (context, index) {
-            if (index == 0) {
-              return ResponsiveBody(
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          queue.pendingCount == 0
-                              ? 'Everything is sent.'
-                              : '${queue.pendingCount} not sent yet. '
-                                  'They are safe on this phone.',
-                          style: t.textTheme.bodyMedium,
-                        ),
-                      ),
-                      if (queue.pendingCount > 0)
-                        TextButton.icon(
-                          onPressed: queue.retryWaitingNow,
-                          icon: const Icon(Icons.refresh),
-                          label: const Text('Try now'),
-                        ),
-                    ],
-                  ),
-                ),
-              );
-            }
-            final item = items[index - 1];
-            return ResponsiveBody(
-              key: ValueKey(item.id),
-              child: OutboxTile(item: item, queue: queue),
-            );
-          },
+        final item = items[index - 1];
+        return ResponsiveBody(
+          key: ValueKey(item.id),
+          child: OutboxTile(item: item, queue: queue),
         );
       },
     );
@@ -876,58 +824,28 @@ class OutboxTab extends StatelessWidget {
 
 // ---------------------------------------------------------------- shifts
 
-class ShiftsTab extends StatefulWidget {
+class ShiftsTab extends ConsumerStatefulWidget {
   const ShiftsTab({super.key});
 
   @override
-  State<ShiftsTab> createState() => _ShiftsTabState();
+  ConsumerState<ShiftsTab> createState() => _ShiftsTabState();
 }
 
-class _ShiftsTabState extends State<ShiftsTab> {
+class _ShiftsTabState extends ConsumerState<ShiftsTab> {
   static const _slots = ['morning', 'evening'];
-  Map<String, bool>? _shifts;
-  String? _error;
   final Set<String> _saving = {};
-  bool _started = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_started) return;
-    _started = true;
-    _load();
-  }
-
-  Future<void> _load() async {
-    final s = AppScope.of(context);
-    try {
-      final m = await s.api.getShifts(s.profile.value!.name);
-      if (mounted) setState(() {
-        _shifts = m;
-        _error = null;
-      });
-    } on NetworkException catch (e) {
-      if (mounted) setState(() => _error = '${e.message} Pull down to try again.');
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    }
-  }
 
   Future<void> _toggle(String day, String slot, bool value) async {
-    final s = AppScope.of(context);
     final key = '$day|$slot';
-    final before = _shifts![key] ?? false;
-    setState(() {
-      _shifts![key] = value;
-      _saving.add(key);
-    });
+    setState(() => _saving.add(key));
     try {
-      await s.api.setShift(s.profile.value!.name, day, slot, value);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _shifts![key] = before);
-      showMessage(context, "Couldn't save your shift. Check signal and try again.",
-          error: true);
+      await ref.read(shiftsProvider.notifier).toggle(day, slot, value);
+    } catch (_) {
+      if (mounted) {
+        showMessage(
+            context, "Couldn't save your shift. Check signal and try again.",
+            error: true);
+      }
     } finally {
       if (mounted) setState(() => _saving.remove(key));
     }
@@ -936,11 +854,13 @@ class _ShiftsTabState extends State<ShiftsTab> {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context);
+    final snap = ref.watch(shiftsProvider);
+    final shifts = snap.hasValue ? snap.requireValue : null;
     final today = DateTime.now();
     final days = [for (var i = 0; i < 7; i++) today.add(Duration(days: i))];
-    final shifts = _shifts;
+
     return RefreshIndicator(
-      onRefresh: _load,
+      onRefresh: () => ref.refresh(shiftsProvider.future),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, kNavClearance),
@@ -953,12 +873,8 @@ class _ShiftsTabState extends State<ShiftsTab> {
                     style: t.textTheme.bodyMedium
                         ?.copyWith(color: t.colorScheme.onSurfaceVariant)),
                 const SizedBox(height: 12),
-                if (_error != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: Text(_error!, style: TextStyle(color: t.colorScheme.error)),
-                  ),
-                if (shifts == null && _error == null)
+                if (snap.hasError) NoticeCard(friendlyError(snap.error)),
+                if (shifts == null && !snap.hasError)
                   const Padding(
                     padding: EdgeInsets.all(40),
                     child: Center(child: CircularProgressIndicator()),
@@ -975,7 +891,7 @@ class _ShiftsTabState extends State<ShiftsTab> {
                             children: [
                               Expanded(
                                 child: Text(
-                                  d.day == today.day && d.month == today.month
+                                  isoDay(d) == isoDay(today)
                                       ? 'Today'
                                       : formatDate(d),
                                   style: t.textTheme.titleSmall,
@@ -987,7 +903,8 @@ class _ShiftsTabState extends State<ShiftsTab> {
                                   label: Text(slot == 'morning'
                                       ? 'Morning'
                                       : 'Evening'),
-                                  selected: shifts['${isoDay(d)}|$slot'] ?? false,
+                                  selected:
+                                      shifts['${isoDay(d)}|$slot'] ?? false,
                                   onSelected:
                                       _saving.contains('${isoDay(d)}|$slot')
                                           ? null

@@ -17,7 +17,11 @@ in plain words.
 ![Node.js](https://img.shields.io/badge/Node.js-18+-339933?logo=node.js)
 ![Express](https://img.shields.io/badge/Express-4-000000?logo=express)
 ![MongoDB](https://img.shields.io/badge/MongoDB-6-47A248?logo=mongodb)
+![Riverpod](https://img.shields.io/badge/State-Riverpod_3-00B4AB)
 ![Hive](https://img.shields.io/badge/Storage-Hive-FFB300)
+
+> Independent demo project built for a job application. Not an official
+> Sevahey product and not affiliated with Sevahey.
 
 ---
 
@@ -56,7 +60,20 @@ in plain words.
 - Clear messages when the camera or photo permission is off. Text updates still work.
 
 ### UI
-- Clean Material 3 design: one warm accent colour, flat cards, no gradients.
+- Colours and type follow the sevahey.com style:
+
+  | Token | Colour | Used for |
+  |---|---|---|
+  | Pearl | `#FAF9F7` | page background |
+  | Rust | `#92441F` | accents, links, selected states |
+  | Sunset | `#D8723C` | flame, warm highlights |
+  | Peach | `#F7D6BF` | primary pill buttons, selected chips |
+  | Ink / Body / Stone | `#000000` / `#232529` / `#696F7B` | text |
+  | Rule | `#ECECEA` | hairlines, card borders |
+
+- Headings use **Source Serif 4** (light) and body text uses **Inter**. The Hindi word uses **Noto Sans Devanagari** (via `google_fonts`).
+- Flat cards with hairline borders, pill buttons and no gradients.
+- Original app icon: a diya in the brand colours, with an adaptive icon for Android. It is not the Sevahey logo.
 - Floating pill-shaped bottom nav bar.
 - Responsive: content is centred and width-limited on tablets. On wide screens the visit page splits in two: compose on the left, timeline on the right.
 
@@ -120,6 +137,23 @@ flowchart LR
   UI -- "JSON" --> API
   API --> C1 & C2 & C3 & G
 ```
+
+### State management: Riverpod
+
+All app state lives in [`lib/state/providers.dart`](sevahey_app/lib/state/providers.dart).
+
+| Provider | Type | Holds |
+|---|---|---|
+| `storeProvider`, `apiProvider`, `vaultProvider`, `uploadQueueProvider` | `Provider` (overridden in `main`) | Hive store, HTTP client, photo vault, outbox |
+| `profileProvider` | `NotifierProvider` | signed-in role and name; `signIn()`, `switchRole()` |
+| `outboxProvider` | `Provider<OutboxSnapshot>` | live view of the outbox; rebuilds when the queue changes |
+| `familyRequestsProvider`, `sevakRequestsProvider` | `FutureProvider` | request lists: network first, falling back to the Hive cache |
+| `familyUpdatesProvider(id)` | `FutureProvider.autoDispose.family` | updates the family sees; loading it marks them received |
+| `shiftsProvider` | `AsyncNotifierProvider` | Sevak availability with optimistic `toggle()` |
+
+- The upload queue is a plain `ChangeNotifier` with no Riverpod dependency, so its tests need no widgets and no `ProviderScope`.
+- Widgets use `ref.watch(outboxProvider.select(...))`, so a card rebuilds only when its own number changes.
+- Services that need async setup (Hive, folders, loading the outbox) are created in `main()` and passed in with `ProviderScope(overrides: ...)`. Tests can swap in fakes the same way.
 
 **What triggers a send:**
 - a new update being saved;
@@ -201,8 +235,9 @@ Built for low-end Android phones on weak networks.
 ├── sevahey_app/                     Flutter app
 │   ├── lib/
 │   │   ├── main.dart                startup, Hive, connectivity + lifecycle hooks
-│   │   ├── services.dart            app-wide objects, profile, AppScope
 │   │   ├── models.dart              SevaRequest, ServerUpdate, OutboxItem
+│   │   ├── state/
+│   │   │   └── providers.dart       Riverpod providers and notifiers
 │   │   ├── api/
 │   │   │   ├── seva_api.dart        API interface, NetworkException / ApiException
 │   │   │   └── http_seva_api.dart   HTTP client, timeouts, multipart upload
@@ -219,6 +254,7 @@ Built for low-end Android phones on weak networks.
 │   │       ├── role_screen.dart     role picker, account tab
 │   │       ├── family_screens.dart
 │   │       └── sevak_screens.dart
+│   ├── assets/icon/                 app icon (SVG source + 1024 px PNGs)
 │   ├── test/upload_queue_test.dart  interruption + restart regression tests
 │   └── pubspec.yaml
 │
@@ -239,7 +275,7 @@ Built for low-end Android phones on weak networks.
 ### Requirements
 - Node.js 18 or newer
 - A MongoDB database (MongoDB Atlas or local)
-- Flutter 3.27 or newer, with the Android SDK
+- Flutter 3.29 or newer (Dart 3.7+), with the Android SDK
 
 ### 1. Backend
 
@@ -286,9 +322,14 @@ This adds the `android/` folder and keeps the existing `lib/` code. Then:
 
 ```bash
 flutter pub get
+dart run flutter_launcher_icons   # generates the Android app icon
 flutter test
 flutter run
 ```
+
+Fonts are fetched once by `google_fonts` and then cached. To make them work
+offline from the first launch, add the `.ttf` files under `assets/google_fonts/`
+and list that folder under `flutter: assets:`.
 
 **Server address.** The default is `http://10.0.2.2:4000`, which is how the Android emulator reaches your computer.
 On a real phone on the same Wi-Fi:

@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models.dart';
-import '../sync/upload_queue.dart';
+import '../state/providers.dart';
 
 /// Space the content leaves at the bottom so the floating bar never covers it.
 const double kNavClearance = 104;
@@ -136,52 +137,47 @@ class _NavButton extends StatelessWidget {
 }
 
 /// Thin strip shown when the phone is offline or updates need attention.
-class ConnectionBanner extends StatelessWidget {
-  final UploadQueue queue;
+class ConnectionBanner extends ConsumerWidget {
   final VoidCallback? onOpenOutbox;
-  const ConnectionBanner({super.key, required this.queue, this.onOpenOutbox});
+  const ConnectionBanner({super.key, this.onOpenOutbox});
 
   @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: queue,
-      builder: (context, _) {
-        final cs = Theme.of(context).colorScheme;
-        String? text;
-        var bg = cs.secondaryContainer;
-        var fg = cs.onSecondaryContainer;
-        var icon = Icons.cloud_off_outlined;
-        if (!queue.isOnline) {
-          text = queue.pendingCount > 0
-              ? 'No internet. ${queue.pendingCount} update(s) are saved on this '
-                  'phone and will send when signal returns.'
-              : 'No internet. Anything you save stays on this phone.';
-        } else if (queue.needsAttentionCount > 0) {
-          text = '${queue.needsAttentionCount} update(s) could not be sent. '
-              'Open Outbox to fix.';
-          bg = cs.errorContainer;
-          fg = cs.onErrorContainer;
-          icon = Icons.error_outline;
-        }
-        if (text == null) return const SizedBox.shrink();
-        return Material(
-          color: bg,
-          child: InkWell(
-            onTap: onOpenOutbox,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Row(
-                children: [
-                  Icon(icon, size: 18, color: fg),
-                  const SizedBox(width: 10),
-                  Expanded(
-                      child: Text(text, style: TextStyle(color: fg, fontSize: 13))),
-                ],
-              ),
-            ),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final box = ref.watch(outboxProvider);
+    final cs = Theme.of(context).colorScheme;
+    String? text;
+    var bg = cs.secondaryContainer;
+    var fg = cs.onSecondaryContainer;
+    var icon = Icons.cloud_off_outlined;
+    if (!box.online) {
+      text = box.pending > 0
+          ? 'No internet. ${box.pending} update(s) are saved on this '
+              'phone and will send when signal returns.'
+          : 'No internet. Anything you save stays on this phone.';
+    } else if (box.needsAttention > 0) {
+      text = '${box.needsAttention} update(s) could not be sent. '
+          'Open Outbox to fix.';
+      bg = cs.errorContainer;
+      fg = cs.onErrorContainer;
+      icon = Icons.error_outline;
+    }
+    if (text == null) return const SizedBox.shrink();
+    return Material(
+      color: bg,
+      child: InkWell(
+        onTap: onOpenOutbox,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(
+            children: [
+              Icon(icon, size: 18, color: fg),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: Text(text, style: TextStyle(color: fg, fontSize: 13))),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

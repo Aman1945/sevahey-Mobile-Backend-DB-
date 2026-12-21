@@ -2,9 +2,10 @@ import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'api/http_seva_api.dart';
-import 'services.dart';
+import 'state/providers.dart';
 import 'storage/drafts.dart';
 import 'storage/local_store.dart';
 import 'storage/photo_vault.dart';
@@ -41,31 +42,34 @@ Future<void> main() async {
   unawaited(vault.removeUnused(
       {...queue.photoPathsInUse, ...await drafts.photoPaths()}));
 
-  final services = Services(
-    store: store,
-    api: api,
-    queue: queue,
-    vault: vault,
-    drafts: drafts,
-    apiUrl: apiUrl,
-    initialProfile: await Services.loadProfile(store),
-  );
+  final profile = await ProfileNotifier.load(store);
 
-  runApp(SevaheyApp(services: services));
+  runApp(ProviderScope(
+    overrides: [
+      storeProvider.overrideWithValue(store),
+      apiProvider.overrideWithValue(api),
+      apiUrlProvider.overrideWithValue(apiUrl),
+      vaultProvider.overrideWithValue(vault),
+      draftsProvider.overrideWithValue(drafts),
+      uploadQueueProvider.overrideWithValue(queue),
+      initialProfileProvider.overrideWithValue(profile),
+    ],
+    child: const SevaheyApp(),
+  ));
 }
 
-class SevaheyApp extends StatefulWidget {
-  final Services services;
-  const SevaheyApp({super.key, required this.services});
+class SevaheyApp extends ConsumerStatefulWidget {
+  const SevaheyApp({super.key});
 
   @override
-  State<SevaheyApp> createState() => _SevaheyAppState();
+  ConsumerState<SevaheyApp> createState() => _SevaheyAppState();
 }
 
-class _SevaheyAppState extends State<SevaheyApp> with WidgetsBindingObserver {
+class _SevaheyAppState extends ConsumerState<SevaheyApp>
+    with WidgetsBindingObserver {
   StreamSubscription<List<ConnectivityResult>>? _conn;
 
-  UploadQueue get _queue => widget.services.queue;
+  UploadQueue get _queue => ref.read(uploadQueueProvider);
 
   @override
   void initState() {
@@ -97,23 +101,21 @@ class _SevaheyAppState extends State<SevaheyApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return AppScope(
-      services: widget.services,
-      child: MaterialApp(
-        title: 'Sevahey',
-        debugShowCheckedModeBanner: false,
-        theme: buildTheme(),
-        home: ValueListenableBuilder(
-          valueListenable: widget.services.profile,
-          builder: (context, profile, _) {
-            if (profile == null) return const RoleScreen();
-            final key = ValueKey('${profile.role.name}:${profile.name}');
-            return profile.role == Role.family
-                ? FamilyHome(key: key)
-                : SevakHome(key: key);
-          },
-        ),
-      ),
+    final profile = ref.watch(profileProvider);
+    final Widget home;
+    if (profile == null) {
+      home = const RoleScreen();
+    } else {
+      final key = ValueKey('${profile.role.name}:${profile.name}');
+      home = profile.role == Role.family
+          ? FamilyHome(key: key)
+          : SevakHome(key: key);
+    }
+    return MaterialApp(
+      title: 'Sevahey',
+      debugShowCheckedModeBanner: false,
+      theme: buildTheme(),
+      home: home,
     );
   }
 }

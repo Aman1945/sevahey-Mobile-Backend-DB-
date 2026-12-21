@@ -1,16 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:google_fonts/google_fonts.dart';
 
-import '../services.dart';
+import '../state/providers.dart';
 import 'common.dart';
+import 'theme.dart';
 
-class RoleScreen extends StatefulWidget {
+class RoleScreen extends ConsumerStatefulWidget {
   const RoleScreen({super.key});
 
   @override
-  State<RoleScreen> createState() => _RoleScreenState();
+  ConsumerState<RoleScreen> createState() => _RoleScreenState();
 }
 
-class _RoleScreenState extends State<RoleScreen> {
+class _RoleScreenState extends ConsumerState<RoleScreen> {
   final _name = TextEditingController();
   Role _role = Role.family;
   bool _saving = false;
@@ -29,7 +32,7 @@ class _RoleScreenState extends State<RoleScreen> {
     }
     setState(() => _saving = true);
     try {
-      await AppScope.of(context).signIn(Profile(_role, name));
+      await ref.read(profileProvider.notifier).signIn(Profile(_role, name));
     } catch (_) {
       if (mounted) {
         setState(() => _saving = false);
@@ -52,15 +55,34 @@ class _RoleScreenState extends State<RoleScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const SizedBox(height: 48),
-                Text('Sevahey',
-                    style: t.textTheme.headlineMedium
-                        ?.copyWith(fontWeight: FontWeight.w700)),
-                const SizedBox(height: 8),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Text('Sevahey',
+                        style: GoogleFonts.sourceSerif4(
+                            fontSize: 26, color: SevaColors.ink)),
+                    const SizedBox(width: 8),
+                    Text('सेवहे',
+                        style: GoogleFonts.notoSansDevanagari(
+                            fontSize: 16, color: SevaColors.stone)),
+                  ],
+                ),
+                const SizedBox(height: 40),
+                Text('A prayer,',
+                    style: t.textTheme.displaySmall?.copyWith(height: 1.1)),
+                Text('offered for you.',
+                    style: t.textTheme.displaySmall?.copyWith(
+                        height: 1.1, fontStyle: FontStyle.italic)),
+                const SizedBox(height: 16),
                 Text(
                   'Families who cannot travel request a seva. '
-                  'Local Sevaks offer the prayer and send updates.',
-                  style: t.textTheme.bodyLarge
-                      ?.copyWith(color: t.colorScheme.onSurfaceVariant),
+                  'A local Sevak offers the prayer and sends updates.',
+                  style: GoogleFonts.sourceSerif4(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w300,
+                      color: SevaColors.slate,
+                      height: 1.4),
                 ),
                 const SizedBox(height: 40),
                 Text('I am', style: t.textTheme.titleSmall),
@@ -101,14 +123,16 @@ class _RoleScreenState extends State<RoleScreen> {
 }
 
 /// Shared "Account" tab for both roles.
-class AccountTab extends StatelessWidget {
+class AccountTab extends ConsumerWidget {
   const AccountTab({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final s = AppScope.of(context);
-    final p = s.profile.value!;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = ref.watch(profileProvider);
+    final online = ref.watch(outboxProvider.select((b) => b.online));
+    final apiUrl = ref.watch(apiUrlProvider);
     final t = Theme.of(context);
+    if (p == null) return const SizedBox.shrink();
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, kNavClearance),
       children: [
@@ -126,20 +150,16 @@ class AccountTab extends StatelessWidget {
               ),
               const SectionLabel('Connection'),
               Card(
-                child: ListenableBuilder(
-                  listenable: s.queue,
-                  builder: (context, _) => ListTile(
-                    leading: Icon(s.queue.isOnline
-                        ? Icons.wifi
-                        : Icons.signal_wifi_off_outlined),
-                    title: Text(s.queue.isOnline ? 'Online' : 'Offline'),
-                    subtitle: Text('Server: ${s.apiUrl}'),
-                  ),
+                child: ListTile(
+                  leading: Icon(
+                      online ? Icons.wifi : Icons.signal_wifi_off_outlined),
+                  title: Text(online ? 'Online' : 'Offline'),
+                  subtitle: Text('Server: $apiUrl'),
                 ),
               ),
               const SizedBox(height: 24),
               OutlinedButton.icon(
-                onPressed: () => s.switchRole(),
+                onPressed: () => ref.read(profileProvider.notifier).switchRole(),
                 icon: const Icon(Icons.swap_horiz),
                 label: const Text('Switch role'),
               ),
