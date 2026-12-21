@@ -31,20 +31,61 @@ final draftsProvider =
 
 // ------------------------------------------------------------------ profile
 
+/// `family` is shown to people as "Public".
 enum Role { family, sevak }
 
+extension RoleText on Role {
+  String get label => this == Role.family ? 'Public' : 'Sevak';
+}
+
+/// The signed-in account. Saved in Hive so the app opens signed in, offline too.
 class Profile {
   final Role role;
   final String name;
-  const Profile(this.role, this.name);
+  final String userId;
+  final String loginId;
+  final String city;
+  final String token;
+  const Profile({
+    required this.role,
+    required this.name,
+    required this.userId,
+    required this.loginId,
+    required this.city,
+    required this.token,
+  });
 
-  String toJson() => jsonEncode({'role': role.name, 'name': name});
+  factory Profile.fromLogin(LoginResult r) => Profile(
+        role: Role.values.byName(r.role),
+        name: r.name,
+        userId: r.userId,
+        loginId: r.loginId,
+        city: r.city,
+        token: r.token,
+      );
 
+  String toJson() => jsonEncode({
+        'role': role.name,
+        'name': name,
+        'userId': userId,
+        'loginId': loginId,
+        'city': city,
+        'token': token,
+      });
+
+  /// Profiles saved before login existed have no token: they sign in again.
   static Profile? tryParse(String? raw) {
     if (raw == null) return null;
     try {
       final j = jsonDecode(raw) as Map<String, dynamic>;
-      return Profile(Role.values.byName(j['role'] as String), j['name'] as String);
+      return Profile(
+        role: Role.values.byName(j['role'] as String),
+        name: j['name'] as String,
+        userId: j['userId'] as String,
+        loginId: j['loginId'] as String,
+        city: (j['city'] as String?) ?? '',
+        token: j['token'] as String,
+      );
     } catch (_) {
       return null;
     }
@@ -63,12 +104,20 @@ class ProfileNotifier extends Notifier<Profile?> {
   @override
   Profile? build() => ref.read(initialProfileProvider);
 
+  /// Message for the login screen after the server rejected the saved token.
+  String? signedOutReason;
+
   Future<void> signIn(Profile p) async {
     await ref.read(storeProvider).write(_key, p.toJson());
+    ref.read(apiProvider).token = p.token;
+    signedOutReason = null;
     state = p;
   }
 
-  Future<void> switchRole() async {
+  Future<void> signOut({String? reason}) async {
+    if (state == null) return;
+    signedOutReason = reason;
+    ref.read(apiProvider).token = null;
     await ref.read(storeProvider).delete(_key);
     state = null;
   }

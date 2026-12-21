@@ -3,15 +3,41 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 
 import '../models.dart';
 import 'seva_api.dart';
 
+/// Adds the Authorization header to every request, multipart uploads included.
+class _AuthClient extends http.BaseClient {
+  final http.Client _inner;
+  final String? Function() _token;
+  _AuthClient(this._inner, this._token);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    final t = _token();
+    if (t != null) request.headers['Authorization'] = 'Bearer $t';
+    return _inner.send(request);
+  }
+}
+
 class HttpSevaApi implements SevaApi {
   final String _base;
-  final http.Client _client;
+  late final http.Client _client;
   final Duration timeout;
   final Duration uploadTimeout;
+  String? _token;
+
+  /// Called when the server rejects the saved token (expired or revoked).
+  void Function()? onUnauthorized;
+
+  @override
+  set token(String? value) => _token = value;
+
+  @override
+  Map<String, String> get authHeaders =>
+      _token == null ? const {} : {'Authorization': 'Bearer $_token'};
 
   HttpSevaApi(
     String baseUrl, {
@@ -21,7 +47,11 @@ class HttpSevaApi implements SevaApi {
   })  : _base = baseUrl.endsWith('/')
             ? baseUrl.substring(0, baseUrl.length - 1)
             : baseUrl,
-        _client = client ?? http.Client();
+        _rawClient = client ?? http.Client() {
+    _client = _AuthClient(_rawClient, () => _token);
+  }
+
+  final http.Client _rawClient;
 
   Uri _u(String path, [Map<String, String>? query]) {
     final uri = Uri.parse('$_base$path');
@@ -49,12 +79,36 @@ class HttpSevaApi implements SevaApi {
     if (res.statusCode >= 200 && res.statusCode < 300) {
       return res.body.isEmpty ? null : jsonDecode(res.body);
     }
+    if (res.statusCode == 401 && _token != null) onUnauthorized?.call();
     var msg = 'Server problem (${res.statusCode}).';
     try {
       final body = jsonDecode(res.body);
       if (body is Map && body['error'] is String) msg = body['error'] as String;
     } catch (_) {}
     throw ApiException(res.statusCode, msg);
+  }
+
+  @override
+  Future<LoginResult> login(
+      {required String loginId,
+      required String password,
+      required String role}) async {
+    // Sent without the old token, so a wrong password never signs anyone out.
+    final data = await _send(() => _rawClient.post(
+          _u('/auth/login'),
+          headers: _json,
+          body: jsonEncode(
+              {'loginId': loginId, 'password': password, 'role': role}),
+        )) as Map<String, dynamic>;
+    final u = data['user'] as Map<String, dynamic>;
+    return LoginResult(
+      token: data['token'] as String,
+      userId: u['id'] as String,
+      loginId: u['loginId'] as String,
+      name: u['name'] as String,
+      role: u['role'] as String,
+      city: (u['city'] as String?) ?? '',
+    );
   }
 
   @override
@@ -149,8 +203,9 @@ class HttpSevaApi implements SevaApi {
             ..headers['Idempotency-Key'] = idempotencyKey
             ..fields['text'] = text;
       if (photoBytes != null) {
+        final name = photoName ?? 'photo.jpg';
         req.files.add(http.MultipartFile.fromBytes('photo', photoBytes,
-            filename: photoName ?? 'photo.jpg'));
+            filename: name, contentType: _imageType(name)));
       }
       final streamed = await _client.send(req);
       return http.Response.fromStream(streamed);
@@ -181,4 +236,18 @@ class HttpSevaApi implements SevaApi {
 
   @override
   String photoUrl(String path) => '$_base$path';
+
+  /// Without this the http package sends application/octet-stream.
+  static MediaType _imageType(String name) {
+    final ext = name.toLowerCase().split('.').last;
+    return switch (ext) {
+      'png' => MediaType('image', 'png'),
+      'webp' => MediaType('image', 'webp'),
+      'gif' => MediaType('image', 'gif'),
+      'bmp' => MediaType('image', 'bmp'),
+      'avif' => MediaType('image', 'avif'),
+      'heic' || 'heif' => MediaType('image', 'heic'),
+      _ => MediaType('image', 'jpeg'),
+    };
+  }
 }

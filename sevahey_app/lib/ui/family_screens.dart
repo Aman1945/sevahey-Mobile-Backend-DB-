@@ -260,9 +260,12 @@ class _FamilyRequestScreenState extends ConsumerState<FamilyRequestScreen> {
                     for (final u in updates)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 10),
-                        child: _UpdateCard(u: u, photoUrl: u.photoPath == null
-                            ? null
-                            : api.photoUrl(u.photoPath!)),
+                        child: _UpdateCard(
+                            u: u,
+                            photoHeaders: api.authHeaders,
+                            photoUrl: u.photoPath == null
+                                ? null
+                                : api.photoUrl(u.photoPath!)),
                       ),
                 ],
               ),
@@ -277,7 +280,9 @@ class _FamilyRequestScreenState extends ConsumerState<FamilyRequestScreen> {
 class _UpdateCard extends StatelessWidget {
   final ServerUpdate u;
   final String? photoUrl;
-  const _UpdateCard({required this.u, required this.photoUrl});
+  final Map<String, String> photoHeaders;
+  const _UpdateCard(
+      {required this.u, required this.photoUrl, required this.photoHeaders});
 
   @override
   Widget build(BuildContext context) {
@@ -292,6 +297,7 @@ class _UpdateCard extends StatelessWidget {
               aspectRatio: 4 / 3,
               child: Image.network(
                 photoUrl!,
+                headers: photoHeaders,
                 fit: BoxFit.cover,
                 // Decode at screen size, not camera size: much less memory
                 // on low-end phones.

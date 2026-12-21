@@ -24,7 +24,38 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+/// The signed-in account, as the server returns it from /auth/login.
+class LoginResult {
+  final String token;
+  final String userId;
+  final String loginId;
+  final String name;
+
+  /// 'family' (Public) or 'sevak'.
+  final String role;
+  final String city;
+  const LoginResult({
+    required this.token,
+    required this.userId,
+    required this.loginId,
+    required this.name,
+    required this.role,
+    required this.city,
+  });
+}
+
 abstract class SevaApi {
+  /// Checks the Login ID and password. [role] is 'family' or 'sevak'; the
+  /// server refuses an ID of the other kind with a plain message.
+  Future<LoginResult> login(
+      {required String loginId, required String password, required String role});
+
+  /// Sent as a Bearer token on every call. Null when signed out.
+  set token(String? value);
+
+  /// Headers for loading a protected URL directly (e.g. Image.network).
+  Map<String, String> get authHeaders;
+
   Future<List<SevaRequest>> listRequests({String? familyName, String? sevakName});
 
   Future<SevaRequest> createRequest({

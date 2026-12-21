@@ -207,7 +207,7 @@ sequenceDiagram
 Built for low-end Android phones on weak networks.
 
 **App**
-- **Smaller uploads**: photos are resized to at most 1600 px at 70% quality before upload.
+- **Smaller uploads**: a photo whose shorter side is above 1080 px is scaled so that side is 1080 (4K 3840×2160 → 1920×1080), in its own format (PNG stays PNG, HEIC becomes JPEG). Smaller photos are sent exactly as picked. The server accepts JPEG, PNG, WebP, GIF, BMP, HEIC and AVIF, checked from the file's bytes.
 - **Low image memory**: images are decoded at display size (`cacheWidth`), not at full camera resolution.
 - **Lazy lists**: the outbox uses `ListView.builder`, so only visible tiles are built.
 - **Cheap rebuilds**: the outbox keeps a cached sorted view and counters. It recalculates them only after a change, not on every frame.
@@ -292,15 +292,27 @@ MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>/?retryWrites=true&w=majori
 DB_NAME=sevahey
 PORT=4000
 MAX_PHOTO_MB=8
+AUTH_SECRET=<long random string, 32+ characters>
 ```
 
 ```bash
+npm run seed      # demo data: WARNING, empties the DB_NAME database first
 npm run dev       # start with auto-reload
 npm run smoke     # retry-safety checks, no MongoDB needed
 ```
 
 Open `http://localhost:4000/health`. It should return `{"ok":true}`.
 Indexes are created automatically on first start.
+
+**Demo logins** (created by `npm run seed`, password for all: `Seva@123`):
+
+| Account | Login IDs |
+|---|---|
+| Public (families) | `public01` Rakesh Sharma, `public02` Lakshmi Iyer, `public03` Hetal Patel, `public04` Anil Gupta, `public05` Sravani Reddy, `public06` Kavita Mehta |
+| Sevak | `sevak01` Varanasi, `sevak02` Mumbai, `sevak03` Tirupati, `sevak04` Ujjain, `sevak05` Haridwar |
+
+The seed adds 20 sevas in every status, 28 Sevak updates (16 with photos) and 7 days of shifts.
+The login screen shows a "Use demo account" card; build with `--dart-define=DEMO_LOGINS=false` to hide it.
 
 ### 2. Flutter app
 
@@ -343,6 +355,15 @@ flutter run --dart-define=API_URL=http://192.168.1.20:4000
 ## API reference
 
 All errors return `{"error": "plain message"}`. The app shows that message to the user as-is.
+
+Every route except `/health` and `/auth/login` needs `Authorization: Bearer <token>`.
+The server takes the user's name and id from the token, so a Public account sees only its own
+sevas and only the assigned Sevak can post updates or complete a seva.
+
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| `POST` | `/auth/login` | `{loginId, password, role}` | `role` is `family` (Public) or `sevak`. 401 wrong password, 403 wrong account type |
+| `GET` | `/auth/me` | | The signed-in account |
 
 | Method | Path | Body / query | Notes |
 |---|---|---|---|
@@ -458,7 +479,7 @@ flutter build apk --release --split-per-abi \
 
 ## Roadmap
 
-- Login / authentication (phone OTP)
+- Phone OTP sign-in and self sign-up (today accounts come from the seed script)
 - Push notifications when a Sevak accepts or posts an update
 - Background upload with WorkManager when the app stays closed for a long time
 - Crash reporting (Firebase Crashlytics or Sentry)

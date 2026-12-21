@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { ObjectId } from 'mongodb';
 
 import { createApp } from '../src/app.js';
+import { hashPassword } from '../src/auth.js';
 
 function fakeCollection(uniqueField) {
   const docs = [];
@@ -64,19 +65,42 @@ const db = {
   requests: fakeCollection('idempotencyKey'),
   updates: fakeCollection('idempotencyKey'),
   shifts: fakeCollection(),
+  users: fakeCollection('loginId'),
   photos: fakePhotos,
 };
-const server = createApp(db).listen(0);
+const passwordHash = await hashPassword('pw-123');
+for (const [loginId, name, role] of [
+  ['public01', 'Sharma', 'family'], ['public02', 'Iyer', 'family'],
+  ['sevak01', 'Ravi', 'sevak'], ['sevak02', 'Someone else', 'sevak'],
+]) await db.users.insertOne({ loginId, name, role, passwordHash });
+
+const server = createApp(db, { authSecret: 'x'.repeat(32) }).listen(0);
 const base = `http://127.0.0.1:${server.address().port}`;
+const login = (loginId, role, password = 'pw-123') => fetch(`${base}/auth/login`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ loginId, password, role }),
+});
+const tokenOf = async (loginId, role) => ({ Authorization: `Bearer ${(await (await login(loginId, role)).json()).token}` });
 
 try {
+  // --- auth
+  assert.equal((await login('public01', 'family', 'wrong')).status, 401, 'wrong password');
+  assert.equal((await login('sevak01', 'family')).status, 403, 'Sevak ID on the Public tab');
+  assert.equal((await fetch(`${base}/requests`)).status, 401, 'no token, no data');
+  assert.equal((await fetch(`${base}/requests`, { headers: { Authorization: 'Bearer forged.sig' } })).status, 401);
+  const fam = await tokenOf('public01', 'family');
+  const fam2 = await tokenOf('public02', 'family');
+  const ravi = await tokenOf('sevak01', 'sevak');
+  const other2 = await tokenOf('sevak02', 'sevak');
+  assert.equal((await (await fetch(`${base}/auth/me`, { headers: ravi })).json()).name, 'Ravi');
+
   const booking = {
     familyName: 'Sharma', sevaType: 'Archana', place: 'Siddhivinayak',
     date: '2026-12-25T00:00:00.000Z', notes: '',
   };
   const book = () => fetch(`${base}/requests`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'book-1' },
+    headers: { ...fam, 'Content-Type': 'application/json', 'Idempotency-Key': 'book-1' },
     body: JSON.stringify(booking),
   });
   const b1 = await book();
@@ -86,24 +110,30 @@ try {
   const seva = await b1.json();
   assert.equal((await b2.json()).id, seva.id);
   assert.equal(db.requests.docs.length, 1, 'retrying a booking must not book twice');
+  const asSevak = await fetch(`${base}/requests`, {
+    method: 'POST', headers: { ...ravi, 'Content-Type': 'application/json', 'Idempotency-Key': 'book-2' },
+    body: JSON.stringify(booking),
+  });
+  assert.equal(asSevak.status, 403, 'a Sevak cannot book');
+  const otherFamilyList = await (await fetch(`${base}/requests`, { headers: fam2 })).json();
+  assert.equal(otherFamilyList.length, 0, 'a family sees only its own sevas');
 
-  const accept = await fetch(`${base}/requests/${seva.id}/accept`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sevakName: 'Ravi' }),
-  });
+  const accept = await fetch(`${base}/requests/${seva.id}/accept`, { method: 'POST', headers: ravi });
   assert.equal(accept.status, 200);
-  const other = await fetch(`${base}/requests/${seva.id}/accept`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sevakName: 'Someone else' }),
-  });
+  assert.equal((await accept.json()).sevakName, 'Ravi');
+  const other = await fetch(`${base}/requests/${seva.id}/accept`, { method: 'POST', headers: other2 });
   assert.equal(other.status, 409);
+  const famAccept = await fetch(`${base}/requests/${seva.id}/accept`, { method: 'POST', headers: fam });
+  assert.equal(famAccept.status, 403, 'a family cannot accept');
 
   const sendUpdate = () => {
     const form = new FormData();
     form.set('text', 'Reached the temple');
-    form.set('photo', new Blob([new Uint8Array([1, 2, 3])], { type: 'image/jpeg' }), 'p.jpg');
+    // Sent as octet-stream, like Dart's http package does: detected from the bytes.
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+    form.set('photo', new Blob([jpeg], { type: 'application/octet-stream' }), 'p.jpg');
     return fetch(`${base}/requests/${seva.id}/updates`, {
-      method: 'POST', headers: { 'Idempotency-Key': 'upd-1' }, body: form,
+      method: 'POST', headers: { ...ravi, 'Idempotency-Key': 'upd-1' }, body: form,
     });
   };
   const u1 = await sendUpdate();
@@ -118,15 +148,25 @@ try {
 
   const seen = async () =>
     (await (await fetch(`${base}/updates/seen-status`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { ...ravi, 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids: [upd.id] }),
     })).json()).statuses[upd.id];
   assert.equal(await seen(), false);
-  await fetch(`${base}/requests/${seva.id}/updates?viewer=family`);
+  assert.equal((await fetch(`${base}/requests/${seva.id}/updates?viewer=family`, { headers: fam2 })).status, 404,
+    'another family cannot read the updates');
+  assert.equal(await seen(), false);
+  await fetch(`${base}/requests/${seva.id}/updates?viewer=family`, { headers: fam });
   assert.equal(await seen(), true, 'family opening updates marks them received');
 
+  const notPhoto = new FormData();
+  notPhoto.set('photo', new Blob([new Uint8Array(20)], { type: 'image/jpeg' }), 'x.jpg');
+  const bad = await fetch(`${base}/requests/${seva.id}/updates`, {
+    method: 'POST', headers: { ...ravi, 'Idempotency-Key': 'upd-3' }, body: notPhoto,
+  });
+  assert.equal(bad.status, 415, 'a file that is not an image is refused');
+
   const missing = await fetch(`${base}/requests/${new ObjectId()}/updates`, {
-    method: 'POST', headers: { 'Idempotency-Key': 'upd-2' }, body: new FormData(),
+    method: 'POST', headers: { ...ravi, 'Idempotency-Key': 'upd-2' }, body: new FormData(),
   });
   assert.equal(missing.status, 404);
 

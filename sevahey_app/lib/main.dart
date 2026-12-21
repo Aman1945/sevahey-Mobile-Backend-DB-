@@ -15,10 +15,10 @@ import 'ui/role_screen.dart';
 import 'ui/sevak_screens.dart';
 import 'ui/theme.dart';
 
-/// Android emulator reaches the PC's localhost at 10.0.2.2.
-/// For a real phone: flutter run --dart-define=API_URL=http://<PC-LAN-IP>:4000
-const apiUrl =
-    String.fromEnvironment('API_URL', defaultValue: 'http://10.0.2.2:4000');
+/// The live server (Node + MongoDB on the Oracle box). For a local backend:
+/// flutter run --dart-define=API_URL=http://10.0.2.2:4000   (Android emulator)
+const apiUrl = String.fromEnvironment('API_URL',
+    defaultValue: 'http://sevahey.130-210-71-51.sslip.io');
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -43,6 +43,7 @@ Future<void> main() async {
       {...queue.photoPathsInUse, ...await drafts.photoPaths()}));
 
   final profile = await ProfileNotifier.load(store);
+  api.token = profile?.token;
 
   runApp(ProviderScope(
     overrides: [
@@ -75,6 +76,10 @@ class _SevaheyAppState extends ConsumerState<SevaheyApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // The saved token expired or was revoked: back to the login screen.
+    (ref.read(apiProvider) as HttpSevaApi).onUnauthorized = () => ref
+        .read(profileProvider.notifier)
+        .signOut(reason: 'Your session ended. Please sign in again.');
     final c = Connectivity();
     _conn = c.onConnectivityChanged.listen(_onConnectivity);
     c.checkConnectivity().then(_onConnectivity);
@@ -106,7 +111,7 @@ class _SevaheyAppState extends ConsumerState<SevaheyApp>
     if (profile == null) {
       home = const RoleScreen();
     } else {
-      final key = ValueKey('${profile.role.name}:${profile.name}');
+      final key = ValueKey('${profile.role.name}:${profile.userId}');
       home = profile.role == Role.family
           ? FamilyHome(key: key)
           : SevakHome(key: key);
